@@ -272,6 +272,7 @@ test("browser: admin creates a project, adds a Gumlet video, and exposes a share
   await expect(page.getByText("Duration refresh requested for Hero walkthrough")).toBeVisible();
 
   await page.evaluate(() => {
+    const player = document.querySelector<HTMLIFrameElement>('iframe[title="Hero walkthrough Gumlet video"]');
     window.dispatchEvent(
       new MessageEvent("message", {
         data: JSON.stringify({
@@ -281,6 +282,7 @@ test("browser: admin creates a project, adds a Gumlet video, and exposes a share
           version: "3.0",
         }),
         origin: "https://play.gumlet.io",
+        source: player?.contentWindow,
       }),
     );
   });

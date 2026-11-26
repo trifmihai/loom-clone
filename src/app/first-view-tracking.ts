@@ -2,38 +2,12 @@ import * as React from "react";
 
 import { portalApi } from "./portal-api";
 
-const guestIdentityStorageKey = "pixel-point.feedback.guest.v1";
-
 type FirstViewTrackingOptions = {
   enabled: boolean;
   passcode?: string;
   token: string;
   videoId?: string;
 };
-
-function loadRememberedViewerIdentity(): {
-  viewerEmail?: string;
-  viewerName?: string;
-} {
-  if (typeof window === "undefined") {
-    return {};
-  }
-
-  try {
-    const parsed = JSON.parse(
-      window.localStorage.getItem(guestIdentityStorageKey) ?? "{}",
-    ) as { email?: unknown; name?: unknown };
-    const viewerEmail = typeof parsed.email === "string" ? parsed.email.trim() : "";
-    const viewerName = typeof parsed.name === "string" ? parsed.name.trim() : "";
-
-    return {
-      ...(viewerEmail ? { viewerEmail } : {}),
-      ...(viewerName ? { viewerName } : {}),
-    };
-  } catch {
-    return {};
-  }
-}
 
 export function useFirstViewTracking({
   enabled,
@@ -57,14 +31,7 @@ export function useFirstViewTracking({
 
     recordedKeyRef.current = trackingKey;
     void portalApi
-      .recordFirstVideoView(
-        token,
-        {
-          videoId,
-          ...loadRememberedViewerIdentity(),
-        },
-        passcode,
-      )
+      .recordFirstVideoView(token, { videoId }, passcode)
       .catch(() => {
         // Tracking is intentionally non-blocking; playback must remain unaffected.
       });

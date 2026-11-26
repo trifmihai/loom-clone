@@ -23,7 +23,7 @@ type D1PreparedStatement = {
   all<T = Record<string, unknown>>(): Promise<D1Result<T>>;
   bind(...values: unknown[]): D1PreparedStatement;
   first<T = Record<string, unknown>>(): Promise<T | null>;
-  run(): Promise<unknown>;
+  run(): Promise<{ meta?: { changes?: number } }>;
 };
 
 export type D1DatabaseLike = {
@@ -71,7 +71,7 @@ export type PortalCloudDatabase = {
   markFirstVideoViewsRead(ownerEmail: string, readAt: string): Promise<void>;
   markVideoFeedbackRead(ownerEmail: string, videoId: string, readAt: string): Promise<void>;
   replaceProjects(ownerEmail: string, data: PortalData): Promise<PortalData>;
-  revokeShareLink(token: string, revokedAt: string): Promise<boolean>;
+  revokeShareLink(ownerEmail: string, token: string, revokedAt: string): Promise<boolean>;
   updateFeedbackComment(
     ownerEmail: string,
     id: string,
@@ -134,6 +134,10 @@ type AdminSessionPayload = {
 const publicRateLimits = new Map<string, { count: number; resetAt: number }>();
 const publicRateLimitWindowMs = 60_000;
 const publicRateLimitMaxRequests = 60;
+const failedAdminLogins = new Map<string, { count: number; resetAt: number }>();
+const adminLoginWindowMs = 15 * 60_000;
+const adminLoginMaxFailures = 10;
+const adminLoginMaxKeys = 2_048;
 const adminSessionCookieName = "portal_admin_session";
 const adminSessionMaxAgeSeconds = 60 * 60 * 24 * 7;
 
@@ -275,7 +279,11 @@ function getCookie(request: Request, name: string): string | null {
     const [rawName, ...rawValueParts] = cookie.trim().split("=");
 
     if (rawName === name) {
-      return decodeURIComponent(rawValueParts.join("="));
+      try {
+        return decodeURIComponent(rawValueParts.join("="));
+      } catch {
+        return null;
+      }
     }
   }
 
@@ -422,14 +430,38 @@ async function handleAuthRequest(
     }
 
     const body = await readJsonBody<{ password?: string }>(request);
+    const client = request.headers.get("CF-Connecting-IP") ?? "unknown";
+    const now = runtime.now?.().getTime() ?? Date.now();
+    let failures = failedAdminLogins.get(client);
+    if (failures && failures.resetAt <= now) {
+      failedAdminLogins.delete(client);
+      failures = undefined;
+    }
+    if (failures && failures.count >= adminLoginMaxFailures) {
+      return errorResponse(429, "rate_limited", "Too many failed sign-in attempts. Try again later.");
+    }
 
     if (
       typeof body.password !== "string" ||
       !constantTimeEqual(body.password, configuredPassword)
     ) {
+      if (failures) {
+        failures.count += 1;
+      } else {
+        if (failedAdminLogins.size >= adminLoginMaxKeys) {
+          for (const [key, entry] of failedAdminLogins) {
+            if (entry.resetAt <= now) failedAdminLogins.delete(key);
+          }
+          if (failedAdminLogins.size >= adminLoginMaxKeys) {
+            failedAdminLogins.delete(failedAdminLogins.keys().next().value!);
+          }
+        }
+        failedAdminLogins.set(client, { count: 1, resetAt: now + adminLoginWindowMs });
+      }
       return errorResponse(401, "invalid_credentials", "The admin password is not correct.");
     }
 
+    failedAdminLogins.delete(client);
     const sessionCookie = await createSignedSessionCookie(runtime);
 
     if (sessionCookie instanceof Response) {
@@ -492,15 +524,9 @@ function createId(prefix: string): string {
   return `${prefix}_${createToken().slice(0, 18)}`;
 }
 
-function optionalIdentity(value: unknown, maxLength: number): string | undefined {
-  return typeof value === "string" && value.trim()
-    ? value.trim().slice(0, maxLength)
-    : undefined;
-}
-
 async function readJsonBody<T>(request: Request): Promise<T> {
   try {
-    return (await request.json()) as T;
+    return ((await request.json()) ?? {}) as T;
   } catch {
     return {} as T;
   }
@@ -670,7 +696,7 @@ async function resolveShareLink(
 
   const now = runtime.now?.() ?? new Date();
 
-  if (record.expiresAt && new Date(record.expiresAt).getTime() <= now.getTime()) {
+  if (record.expiresAt && !(Date.parse(record.expiresAt) > now.getTime())) {
     return errorResponse(410, "share_expired", "This share link has expired.");
   }
 
@@ -750,7 +776,13 @@ async function handleAdminShareLinks(
     }
 
     const passcode = body.passcode?.trim();
+    if (body.expiresAt !== undefined && typeof body.expiresAt !== "string") {
+      return errorResponse(400, "invalid_expiry", "Enter a valid expiry date.");
+    }
     const expiresAt = body.expiresAt?.trim() || undefined;
+    if (expiresAt && !Number.isFinite(Date.parse(expiresAt))) {
+      return errorResponse(400, "invalid_expiry", "Enter a valid expiry date.");
+    }
     const passcodeHash = passcode ? await hashPasscode(passcode) : undefined;
     const reusableRecord = await runtime.db.findReusableShareLink(ownerEmail, {
       expiresAt,
@@ -799,7 +831,7 @@ async function handleAdminShareLinks(
     pathParts[2] === "share-links" &&
     pathParts[4] === "revoke"
   ) {
-    const revoked = await runtime.db.revokeShareLink(pathParts[3]!, getNowIso(runtime));
+    const revoked = await runtime.db.revokeShareLink(ownerEmail, pathParts[3]!, getNowIso(runtime));
 
     return revoked
       ? jsonResponse({ revoked: true })
@@ -857,12 +889,9 @@ async function handlePublicShare(
       }
     }
 
-    const body = await readJsonBody<{
-      videoId?: string;
-      viewerEmail?: string;
-      viewerName?: string;
-    }>(request);
-    const videoId = body.videoId?.trim() || resolved.videoId;
+    const body = await readJsonBody<{ videoId?: unknown }>(request);
+    const requestedVideoId = typeof body.videoId === "string" ? body.videoId.trim() : "";
+    const videoId = requestedVideoId || resolved.videoId;
 
     if (!videoId) {
       return errorResponse(400, "video_required", "A video ID is required.");
@@ -892,8 +921,6 @@ async function handlePublicShare(
         id: createId("view"),
         projectId: project.id,
         shareToken: resolved.token,
-        viewerEmail: optionalIdentity(body.viewerEmail, 254),
-        viewerName: optionalIdentity(body.viewerName, 80),
         videoId: video.id,
       });
     } catch (error) {
@@ -959,6 +986,15 @@ export async function handlePortalApiRequest(
 
   if (pathParts[0] !== "api") {
     return errorResponse(404, "not_found", "API route not found.");
+  }
+
+  const origin = request.headers.get("Origin");
+  if (
+    (pathParts[1] === "auth" || pathParts[1] === "admin") &&
+    request.method !== "GET" &&
+    ((origin !== null && origin !== url.origin) || request.headers.get("Sec-Fetch-Site") === "cross-site")
+  ) {
+    return errorResponse(403, "invalid_origin", "This operation must come from the portal.");
   }
 
   if (pathParts[1] === "health" && pathParts.length === 2) {
@@ -1259,16 +1295,16 @@ export class MemoryPortalCloudDatabase implements PortalCloudDatabase {
     }
   }
 
-  async revokeShareLink(token: string, revokedAt: string): Promise<boolean> {
+  async revokeShareLink(ownerEmail: string, token: string, revokedAt: string): Promise<boolean> {
     const record = this.shareLinks.get(token);
 
-    if (!record) {
+    if (!record || normalizeAdminEmail(record.ownerEmail) !== normalizeAdminEmail(ownerEmail)) {
       return false;
     }
 
     this.shareLinks.set(token, {
       ...record,
-      revokedAt,
+      revokedAt: record.revokedAt ?? revokedAt,
     });
 
     return true;
@@ -1894,13 +1930,15 @@ class D1PortalCloudDatabase implements PortalCloudDatabase {
       .run();
   }
 
-  async revokeShareLink(token: string, revokedAt: string): Promise<boolean> {
-    await this.db
-      .prepare("UPDATE share_links SET revoked_at = ? WHERE token = ?")
-      .bind(revokedAt, token)
+  async revokeShareLink(ownerEmail: string, token: string, revokedAt: string): Promise<boolean> {
+    const result = await this.db
+      .prepare(`UPDATE share_links
+        SET revoked_at = COALESCE(revoked_at, ?)
+        WHERE token = ? AND project_id IN (SELECT id FROM projects WHERE owner_email = ?)`)
+      .bind(revokedAt, token, ownerEmail)
       .run();
 
-    return true;
+    return (result.meta?.changes ?? 0) > 0;
   }
 
   async updateFeedbackComment(

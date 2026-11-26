@@ -55,10 +55,11 @@ async function openNestedEmbed(page: Page, baseURL: string, mode: "auto" | "hold
         setTimeout(()=>send("ready",{}),50);
       </script></body></html>`,
   }));
-  // Load the outer origin from the real server before adding a different-origin iframe.
+  // Complete the SPA navigation before replacing the document with a different-origin iframe.
   // An intercepted top-level document has no resolved address space in Chromium.
   const embedUrl = baseURL.replace("localhost", "127.0.0.1");
-  await page.goto(baseURL);
+  await page.goto(new URL("/admin", baseURL).href);
+  await expect(page.getByRole("heading", { name: "Projects", exact: true })).toBeVisible();
   await page.setContent(`<!doctype html><html><body style="margin:0">
     <input aria-label="Notion text" value="">
     <iframe title="Notion-style embed" src="${embedUrl}/embed/video/timestamp_fixture" style="display:block;width:640px;height:360px;border:0"></iframe>

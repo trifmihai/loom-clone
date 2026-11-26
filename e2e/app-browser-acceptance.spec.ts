@@ -1,4 +1,4 @@
-import { expect, test } from "@playwright/test";
+import { expect, test, type Page } from "@playwright/test";
 
 import type { PortalProject } from "../src/app/portal-types";
 import {
@@ -42,6 +42,17 @@ const shareProjectFixture: PortalProject = {
   ],
   visibility: "unlisted",
 };
+
+async function mockGumletPlayer(page: Page) {
+  await page.route("https://play.gumlet.io/**", (route) => route.fulfill({
+    contentType: "text/html",
+    body: `<!doctype html><body><script>
+      window.__gumletCommands = [];
+      window.addEventListener("message", (event) => window.__gumletCommands.push(event.data));
+    </script></body>`,
+  }));
+  return page.frameLocator('iframe[title="Checkout notes Gumlet video"]').locator("body");
+}
 
 test("browser: root redirects to the protected admin route", async ({ page }) => {
   await page.goto("/");
@@ -172,7 +183,7 @@ test("browser: collection keeps video navigation beside the player on mobile", a
 test("browser: encoded share and video routes survive refresh without localStorage", async ({
   page,
 }) => {
-  await page.goto("/");
+  await page.goto("/admin");
   await page.evaluate(() => window.localStorage.clear());
 
   const encodedProject = encodeShareProject(shareProjectFixture);
@@ -229,7 +240,7 @@ test("browser: public token share and video routes load without localStorage", a
     });
   });
 
-  await page.goto("/");
+  await page.goto("/admin");
   await page.evaluate(() => window.localStorage.clear());
 
   await page.goto("/share/share_token");
@@ -288,7 +299,7 @@ test("browser: first external playback records one view without adding a client 
     });
   });
 
-  await page.goto("/");
+  await page.goto("/admin");
   await page.evaluate(() =>
     window.localStorage.setItem(
       "pixel-point.feedback.guest.v1",
@@ -305,8 +316,6 @@ test("browser: first external playback records one view without adding a client 
   await expect.poll(() => viewCalls).toBe(1);
   expect(viewInput).toEqual({
     videoId: "video_share_1",
-    viewerEmail: "mira@example.com",
-    viewerName: "Mira",
   });
 
   await page.locator("video").dispatchEvent("play");
@@ -343,6 +352,7 @@ test("browser: collection token records the selected video after Gumlet confirms
   await expect(page.getByRole("heading", { name: "Homepage walkthrough" })).toBeVisible();
 
   await page.evaluate(() => {
+    const player = document.querySelector<HTMLIFrameElement>('iframe[title="Homepage walkthrough Gumlet video"]');
     window.dispatchEvent(
       new MessageEvent("message", {
         data: JSON.stringify({
@@ -352,6 +362,7 @@ test("browser: collection token records the selected video after Gumlet confirms
           version: "3.0",
         }),
         origin: "https://play.gumlet.io",
+        source: player?.contentWindow,
       }),
     );
   });
@@ -707,7 +718,7 @@ test("browser: passcode-protected review and embed routes block details until un
     });
   });
 
-  await page.goto("/");
+  await page.goto("/admin");
   await page.evaluate(() => window.localStorage.clear());
   await page.goto("/video/protected_video");
 
@@ -1199,7 +1210,7 @@ test("browser: Notion embed records first playback once without adding an identi
     });
   });
 
-  await page.goto("/");
+  await page.goto("/admin");
   await page.evaluate(() =>
     window.localStorage.setItem(
       "pixel-point.feedback.guest.v1",
@@ -1239,8 +1250,6 @@ test("browser: Notion embed records first playback once without adding an identi
   await expect.poll(() => viewCalls).toBe(1);
   expect(viewInput).toEqual({
     videoId: "video_share_1",
-    viewerEmail: "mira@example.com",
-    viewerName: "Mira",
   });
 
   await page.locator("video").dispatchEvent("play");
@@ -1249,7 +1258,8 @@ test("browser: Notion embed records first playback once without adding an identi
 });
 
 test("browser: Notion embed works inside a cross-origin parent frame", async ({ page }) => {
-  await page.goto("/");
+  await page.goto("/admin");
+  await expect(page.getByRole("heading", { name: "Projects", exact: true })).toBeVisible();
   const parentUrl = new URL(page.url());
   const alternateHost = parentUrl.hostname === "127.0.0.1" ? "localhost" : "127.0.0.1";
   const alternateOrigin = `${parentUrl.protocol}//${alternateHost}:${parentUrl.port}`;
@@ -1273,25 +1283,7 @@ test("browser: Notion embed works inside a cross-origin parent frame", async ({ 
 });
 
 test("browser: Gumlet Notion embed exposes native playback and applies the recommended speed", async ({ page }) => {
-  await page.addInitScript(() => {
-    const commands: unknown[] = [];
-    const fakeContentWindow = {
-      postMessage(command: unknown) {
-        commands.push(command);
-      },
-    };
-
-    Object.defineProperty(window, "__gumletCommands", {
-      configurable: true,
-      value: commands,
-    });
-    Object.defineProperty(HTMLIFrameElement.prototype, "contentWindow", {
-      configurable: true,
-      get() {
-        return fakeContentWindow;
-      },
-    });
-  });
+  const player = await mockGumletPlayer(page);
 
   const gumletVideo = {
     ...shareProjectFixture.videos[1]!,
@@ -1308,22 +1300,17 @@ test("browser: Gumlet Notion embed exposes native playback and applies the recom
   await expect(page.getByText("Press play in the video. Playback will switch to 1.5x.")).toBeVisible();
   await expect(page.getByTitle("Checkout notes Gumlet video")).toBeVisible();
 
-  await page.evaluate(() => {
-    window.dispatchEvent(
-      new MessageEvent("message", {
-        data: JSON.stringify({
-          context: "player.js",
-          event: "play",
-          version: "3.0",
-        }),
-        origin: "https://play.gumlet.io",
-      }),
-    );
+  await player.evaluate(() => {
+    parent.postMessage(JSON.stringify({
+      context: "player.js",
+      event: "play",
+      version: "3.0",
+    }), "*");
   });
 
   await expect
     .poll(() =>
-      page.evaluate(() => {
+      player.evaluate(() => {
         const commands = (
           window as typeof window & {
             __gumletCommands?: unknown[];
@@ -1505,25 +1492,7 @@ test("browser: Gumlet video page shows stored time savings immediately", async (
 test("browser: Gumlet video page uses player metadata and sends review playback commands", async ({
   page,
 }) => {
-  await page.addInitScript(() => {
-    const commands: unknown[] = [];
-    const fakeContentWindow = {
-      postMessage(command: unknown) {
-        commands.push(command);
-      },
-    };
-
-    Object.defineProperty(window, "__gumletCommands", {
-      configurable: true,
-      value: commands,
-    });
-    Object.defineProperty(HTMLIFrameElement.prototype, "contentWindow", {
-      configurable: true,
-      get() {
-        return fakeContentWindow;
-      },
-    });
-  });
+  const player = await mockGumletPlayer(page);
 
   const gumletOnlyVideo = {
     ...shareProjectFixture.videos[1]!,
@@ -1541,18 +1510,13 @@ test("browser: Gumlet video page uses player metadata and sends review playback 
   await expect(page.getByRole("heading", { name: "Checkout notes" })).toBeVisible();
   await expect(page.getByText("Loading duration")).toBeVisible();
 
-  await page.evaluate(() => {
-    window.dispatchEvent(
-      new MessageEvent("message", {
-        data: JSON.stringify({
-          context: "player.js",
-          event: "getDuration",
-          value: 103,
-          version: "3.0",
-        }),
-        origin: "https://play.gumlet.io",
-      }),
-    );
+  await player.evaluate(() => {
+    parent.postMessage(JSON.stringify({
+      context: "player.js",
+      event: "getDuration",
+      value: 103,
+      version: "3.0",
+    }), "*");
   });
 
   await expect(page.locator("del", { hasText: "1:43" })).toBeVisible();
@@ -1574,7 +1538,7 @@ test("browser: Gumlet video page uses player metadata and sends review playback 
 
   await expect
     .poll(() =>
-      page.evaluate(() => {
+      player.evaluate(() => {
         const commands = (
           window as typeof window & {
             __gumletCommands?: unknown[];
@@ -1611,23 +1575,18 @@ test("browser: Gumlet video page uses player metadata and sends review playback 
     )
     .toEqual({ play: true, speed: true, unmute: true, volume: true });
 
-  await page.evaluate(() => {
+  await player.evaluate(() => {
     for (const event of [
       { event: "play", value: null },
       { event: "playbackRateChange", value: { speed: 1.5 } },
       { event: "getMuted", value: false },
       { event: "getVolume", value: 1 },
     ]) {
-      window.dispatchEvent(
-        new MessageEvent("message", {
-          data: JSON.stringify({
-            context: "player.js",
-            version: "3.0",
-            ...event,
-          }),
-          origin: "https://play.gumlet.io",
-        }),
-      );
+      parent.postMessage(JSON.stringify({
+        context: "player.js",
+        version: "3.0",
+        ...event,
+      }), "*");
     }
   });
 
