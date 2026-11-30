@@ -25,6 +25,7 @@ param(
 
     [Parameter(ParameterSetName = 'File')]
     [Parameter(ParameterSetName = 'Status')]
+    [Parameter(ParameterSetName = 'Configure')]
     [securestring]$ApiKey,
 
     [Parameter(Mandatory, ParameterSetName = 'Configure')]
@@ -37,22 +38,8 @@ param(
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 $gumletAssetsUrl = 'https://api.gumlet.com/v1/video/assets'
-$profilePath = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'PixelPoint/Publisher/gumlet.json'
-
-function Read-PublisherProfile([string]$Path) {
-    if (-not $IsWindows -or -not (Test-Path -LiteralPath $Path -PathType Leaf)) {
-        return
-    }
-    try {
-        $saved = Get-Content -LiteralPath $Path -Raw | ConvertFrom-Json
-        if ($saved.workspaceId -notmatch '^[0-9a-fA-F]{24}$' -or -not $saved.encryptedApiKey) {
-            throw 'Invalid profile'
-        }
-        $saved
-    } catch {
-        throw 'The local Gumlet profile could not be read. Run -ConfigureCredential again under your Windows account.'
-    }
-}
+. (Join-Path $PSScriptRoot 'GumletCredential.ps1')
+$profilePath = Get-PublisherProfilePath
 
 function Save-PublisherProfile([string]$Path, [string]$Id, [securestring]$Key) {
     if (-not $IsWindows) {
@@ -77,21 +64,16 @@ function Save-PublisherProfile([string]$Path, [string]$Id, [securestring]$Key) {
     }
 }
 
-function Open-PublisherKey($Profile) {
-    try {
-        $Profile.encryptedApiKey | ConvertTo-SecureString
-    } catch {
-        throw 'Windows could not unlock the saved Gumlet key. Run -ConfigureCredential under your Windows account.'
-    }
-}
-
 if ($ConfigureCredential) {
     if (-not $IsWindows) { throw 'Persistent credentials require Windows.' }
-    $enteredKey = Read-Host 'Gumlet API key for this workspace' -AsSecureString
+    $enteredKey = $ApiKey
+    if (-not $enteredKey) {
+        $enteredKey = Read-Host 'Gumlet API key for this workspace' -AsSecureString
+    }
     try {
         Save-PublisherProfile -Path $profilePath -Id $WorkspaceId -Key $enteredKey
     } finally {
-        if ($enteredKey) { $enteredKey.Dispose() }
+        if (-not $ApiKey -and $enteredKey) { $enteredKey.Dispose() }
     }
     return [pscustomobject]@{ Status = 'configured'; WorkspaceId = $WorkspaceId }
 }
