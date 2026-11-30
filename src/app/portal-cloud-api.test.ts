@@ -93,6 +93,36 @@ async function createAdminSessionCookie(runtime: PortalApiRuntime): Promise<stri
 }
 
 describe("portal cloud API", () => {
+  it("throttles repeated failed admin sign-ins while allowing a different Cloudflare client", async () => {
+    const runtime = createRuntime();
+    const login = (password: string, ip: string) =>
+      handlePortalApiRequest(createRequest("/api/auth/login", {
+        method: "POST",
+        headers: { "CF-Connecting-IP": ip },
+        body: JSON.stringify({ password }),
+      }), runtime);
+
+    for (let attempt = 0; attempt < 10; attempt += 1) {
+      expect((await login("incorrect", "192.0.2.10")).status).toBe(401);
+    }
+    expect((await login(adminPassword, "192.0.2.10")).status).toBe(429);
+    expect((await login(adminPassword, "192.0.2.11")).status).toBe(200);
+  });
+
+  it("rejects admin writes from another origin and treats malformed cookies as unauthenticated", async () => {
+    const runtime = createRuntime();
+    const cookie = await createAdminSessionCookie(runtime);
+    const mutation = await handlePortalApiRequest(createAdminRequest("/api/admin/projects", cookie, {
+      method: "PUT",
+      headers: { Origin: "https://other.example" },
+      body: JSON.stringify({ data: { projects: [createProject()] } }),
+    }), runtime);
+    expect(mutation.status).toBe(403);
+    expect(await runtime.db.listProjects(adminEmail)).toEqual({ projects: [] });
+    const session = await handlePortalApiRequest(createAdminRequest("/api/admin/projects", "portal_admin_session=%"), runtime);
+    expect(session.status).toBe(401);
+  });
+
   it("serves public health without admin auth or D1 access", async () => {
     const throwingDb: MemoryPortalCloudDatabase = new Proxy(new MemoryPortalCloudDatabase(), {
       get() {
@@ -531,7 +561,7 @@ describe("portal cloud API", () => {
     });
   });
 
-  it("records only one first view per video across links and keeps already-known viewer identity", async () => {
+  it("records one anonymous first view per video across links", async () => {
     const runtime = createRuntime();
     const sessionCookie = await createAdminSessionCookie(runtime);
     await handlePortalApiRequest(
@@ -587,12 +617,9 @@ describe("portal cloud API", () => {
     expect(first.status).toBe(201);
     expect(duplicate.status).toBe(200);
     await expect(json(duplicate)).resolves.toEqual({ recorded: false });
-    expect(activity.events).toEqual([
-      expect.objectContaining({
-        viewerEmail: "mira@example.com",
-        viewerName: "Mira",
-      }),
-    ]);
+    expect(activity.events).toHaveLength(1);
+    expect(activity.events[0]).not.toHaveProperty("viewerEmail");
+    expect(activity.events[0]).not.toHaveProperty("viewerName");
     expect(activity.unreadCount).toBe(1);
   });
 

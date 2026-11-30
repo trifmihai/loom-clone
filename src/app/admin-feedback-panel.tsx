@@ -39,7 +39,7 @@ import {
 } from "@/toolcraft/ui";
 
 import type { FeedbackComment } from "./feedback-types";
-import { buildDirectFeedbackUrl } from "./feedback-utils";
+import { buildDirectFeedbackUrl, buildFeedbackMailto } from "./feedback-utils";
 import { getPortalApiErrorMessage, portalApi } from "./portal-api";
 import type { PortalVideo } from "./portal-types";
 import { formatDuration } from "./portal-utils";
@@ -50,6 +50,29 @@ type AdminFeedbackPanelProps = {
   publicAppUrl: string;
   video: PortalVideo;
 };
+
+function FeedbackAuthorContact({ email }: { email?: string }) {
+  if (!email) return null;
+
+  const href = buildFeedbackMailto(email);
+  if (!href) {
+    return (
+      <span className="mt-1 block break-all text-xs text-[color:var(--muted-foreground)]">
+        {email}
+      </span>
+    );
+  }
+
+  return (
+    <a
+      className="mt-1 inline-flex min-h-10 items-center gap-2 text-xs text-[color:var(--muted-foreground)] hover:text-white"
+      href={href}
+    >
+      <Mail className="size-3.5" />
+      {email}
+    </a>
+  );
+}
 
 function getFeedbackThreads(comments: FeedbackComment[]): Array<{
   comment: FeedbackComment;
@@ -259,15 +282,7 @@ export function AdminFeedbackPanel({
                       </Badge>
                       {!comment.adminReadAt ? <Badge>New</Badge> : null}
                     </div>
-                    {comment.authorEmail ? (
-                      <a
-                        className="mt-1 inline-flex min-h-10 items-center gap-2 text-xs text-[color:var(--muted-foreground)] hover:text-white"
-                        href={`mailto:${comment.authorEmail}`}
-                      >
-                        <Mail className="size-3.5" />
-                        {comment.authorEmail}
-                      </a>
-                    ) : null}
+                    <FeedbackAuthorContact email={comment.authorEmail} />
                   </div>
                   <Button
                     className="min-h-10"

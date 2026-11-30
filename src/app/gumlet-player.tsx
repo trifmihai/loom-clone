@@ -150,7 +150,7 @@ export const GumletPlayer = React.forwardRef<GumletPlayerHandle, GumletPlayerPro
 
   React.useEffect(() => {
     function handlePlayerMessage(event: MessageEvent): void {
-      if (event.origin && event.origin !== gumletPlayerOrigin) {
+      if (event.origin !== gumletPlayerOrigin || event.source !== frameRef.current?.contentWindow) {
         return;
       }
 

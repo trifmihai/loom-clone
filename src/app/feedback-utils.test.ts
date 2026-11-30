@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import {
   buildDirectFeedbackUrl,
+  buildFeedbackMailto,
   calculateVideoPositionPercent,
   mapFeedbackCommentRow,
   parseDirectCommentId,
@@ -9,6 +10,13 @@ import {
 } from "./feedback-utils";
 
 describe("feedback utilities", () => {
+  it("offers mail links for one normalized mailbox and keeps malformed contact as text", () => {
+    expect(buildFeedbackMailto("guest+notes@example.com")).toBe("mailto:guest%2Bnotes@example.com");
+    expect(buildFeedbackMailto("guest@example.com?subject=Review")).toBeUndefined();
+    expect(buildFeedbackMailto("guest@example.com,second@example.com")).toBeUndefined();
+    expect(buildFeedbackMailto(undefined)).toBeUndefined();
+  });
+
   it("calculates and clamps video click positions as percentages", () => {
     const bounds = { height: 400, left: 100, top: 50, width: 800 };
 

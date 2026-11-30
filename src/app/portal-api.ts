@@ -53,8 +53,6 @@ export type AdminSessionResponse = {
 
 export type RecordFirstVideoViewInput = {
   videoId: string;
-  viewerEmail?: string;
-  viewerName?: string;
 };
 
 type PortalApiErrorBody = {

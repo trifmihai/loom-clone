@@ -38,6 +38,16 @@ function isLightweightEmail(value: string): boolean {
   return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value);
 }
 
+export function buildFeedbackMailto(email: string | undefined): string | undefined {
+  const mailbox = email?.trim();
+  if (!mailbox || mailbox.length > 254 || !/^[a-z0-9.!'+_-]+@(?:[a-z0-9-]+\.)+[a-z0-9-]+$/i.test(mailbox)) {
+    return undefined;
+  }
+
+  const [localPart, domain] = mailbox.split("@");
+  return `mailto:${encodeURIComponent(localPart!)}@${domain}`;
+}
+
 export function calculateVideoPositionPercent(
   pointer: PointerCoordinates,
   bounds: VideoBounds,

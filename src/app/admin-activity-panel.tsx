@@ -111,7 +111,7 @@ export function AdminActivityPanel({
             Activity
           </SheetTitle>
           <SheetDescription>
-            The first time an external viewer starts each shared video.
+            First playback reported by a viewer's browser for each shared video.
           </SheetDescription>
         </SheetHeader>
 
@@ -163,12 +163,9 @@ export function AdminActivityPanel({
                     <span>{getViewerLabel(event)}</span>
                   </div>
                   {event.viewerName && event.viewerEmail ? (
-                    <a
-                      className="block break-all text-xs text-[color:var(--muted-foreground)] hover:text-white"
-                      href={`mailto:${event.viewerEmail}`}
-                    >
+                    <span className="block break-all text-xs text-[color:var(--muted-foreground)]">
                       {event.viewerEmail}
-                    </a>
+                    </span>
                   ) : null}
                   <Button
                     className="w-full"
